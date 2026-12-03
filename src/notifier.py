@@ -106,15 +106,26 @@ class TelegramNotifier:
             "parse_mode": "MarkdownV2",
             "disable_web_page_preview": True,
         }
-        try:
-            with httpx.Client(timeout=15.0) as client:
-                resp = client.post(api_url, json=payload)
-                if resp.status_code != 200:
-                    logger.error(
-                        "[Telegram] Gửi thất bại (HTTP %d): %s", resp.status_code, resp.text
-                    )
-                    return False
-                return True
-        except httpx.HTTPError as exc:
-            logger.error("[Telegram] Lỗi mạng khi gửi thông báo: %s", exc)
-            return False
+        for attempt in range(1, 4):
+            try:
+                with httpx.Client(timeout=20.0) as client:
+                    resp = client.post(api_url, json=payload)
+                    if resp.status_code == 429:
+                        retry_after = int(resp.json().get("parameters", {}).get("retry_after", 4))
+                        import time
+                        time.sleep(retry_after)
+                        continue
+                    if resp.status_code != 200:
+                        logger.error(
+                            "[Telegram] Gửi thất bại (HTTP %d): %s", resp.status_code, resp.text
+                        )
+                        return False
+                    return True
+            except (httpx.HTTPError, OSError) as exc:
+                if attempt < 3:
+                    import time
+                    time.sleep(2.0 * attempt)
+                    continue
+                logger.error("[Telegram] Lỗi mạng khi gửi thông báo (sau 3 lần thử): %s", exc)
+                return False
+        return False
