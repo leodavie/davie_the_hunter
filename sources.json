@@ -1,0 +1,45 @@
+{
+  "reddit_rss": [
+    {
+      "name": "r/beermoneyglobal",
+      "url": "https://www.reddit.com/r/beermoneyglobal/new/.rss",
+      "enabled": true
+    },
+    {
+      "name": "r/mercor_ai",
+      "url": "https://www.reddit.com/r/mercor_ai/new/.rss",
+      "enabled": true
+    },
+    {
+      "name": "r/outlier_ai",
+      "url": "https://www.reddit.com/r/outlier_ai/new/.rss",
+      "enabled": true
+    },
+    {
+      "name": "r/Alignerr",
+      "url": "https://www.reddit.com/r/Alignerr/new/.rss",
+      "enabled": true
+    },
+    {
+      "name": "r/DataAnnotationTech",
+      "url": "https://www.reddit.com/r/DataAnnotationTech/new/.rss",
+      "enabled": true
+    }
+  ],
+  "ats_boards": {
+    "greenhouse": [
+      { "company": "scaleai", "name": "Scale AI", "enabled": true },
+      { "company": "invisibletech", "name": "Invisible Technologies", "enabled": true },
+      { "company": "toloka", "name": "Toloka", "enabled": true },
+      { "company": "snorkelai", "name": "Snorkel AI", "enabled": true }
+    ],
+    "lever": [
+      { "company": "rws", "name": "RWS (TrainAI)", "enabled": true },
+      { "company": "hive", "name": "Hive AI", "enabled": false }
+    ],
+    "ashby": [
+      { "company": "mercor", "name": "Mercor", "enabled": true },
+      { "company": "surge-ai", "name": "Surge AI", "enabled": true }
+    ]
+  }
+}
