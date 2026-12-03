@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 import httpx
 
 from src.fetchers import enrich_micro1_job_detail, fetch_all_jobs, load_sources_config
-from src.filters import GeminiJobEvaluator, apply_layer1_filter
+from src.filters import CREATIVE_OR_GENERALIST_TITLE_RE, GeminiJobEvaluator, apply_layer1_filter
 from src.models import JobItem
 from src.notifier import TelegramNotifier, format_console_preview
 from src.storage import SeenJobsStore
@@ -22,9 +22,11 @@ BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_SOURCES_PATH = BASE_DIR / "sources.json"
 DEFAULT_SEEN_PATH = BASE_DIR / "data" / "seen_jobs.json"
 
-PRIORITY_SIGNAL_RE = re.compile(
-    r"\b(vietnam|vietnamese|tiếng việt|multilingual|paid\s+(?:assessment|study|task|research)|"
-    r"one-time|per-task|rubric|audio|voice|generalist|python|coding|stem|math|physics)\b",
+CREATIVE_SPECIALTY_RE = re.compile(
+    r"\b(graphic|ux|ui|visual|video|film|cinema|cinematography|animation|animator|motion|vfx|3d|"
+    r"audio|music|sound|voice|image|photo|photography|photographer|art|arts|artist|fine art|"
+    r"illustrat\w*|painting|drawing|creative|aesthetic|curator|editorial|brand|styling|"
+    r"photoshop|premiere|after effects|davinci|blender|figma|fruitloops)\b",
     re.IGNORECASE,
 )
 
@@ -60,8 +62,8 @@ def prioritize_and_interleave(jobs: list[JobItem]) -> list[JobItem]:
         platform_jobs.sort(
             key=lambda j: (
                 1 if re.search(r"\b(vietnam|vietnamese)\b", f"{j.title} {j.content[:300]}", re.I) else 0,
-                1 if PRIORITY_SIGNAL_RE.search(f"{j.title} {j.content[:200]}") else 0,
-                0 if "evergreen" in j.content[:250].lower() else 1,
+                1 if CREATIVE_SPECIALTY_RE.search(j.title) else 0,
+                1 if CREATIVE_OR_GENERALIST_TITLE_RE.search(f"{j.title} {j.content[:200]}") else 0,
                 j.published_at,
             ),
             reverse=True,

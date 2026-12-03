@@ -44,6 +44,37 @@ BLOCKED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 INLINE_URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+", re.IGNORECASE)
 
+# Tín hiệu đúng chuyên môn mục tiêu (Thiết kế, Video, Audio, Hình ảnh, Mỹ thuật, Generalist, Tiếng Việt)
+CREATIVE_OR_GENERALIST_TITLE_RE = re.compile(
+    r"\b("
+    r"graphic|ux|ui|visual|video|film|cinema|cinematography|animation|animator|motion|vfx|3d|"
+    r"audio|music|sound|voice|image|photo|photography|photographer|art|arts|artist|fine art|"
+    r"illustrat\w*|painting|drawing|creative|aesthetic|curator|editorial|brand|styling|"
+    r"photoshop|premiere|after effects|davinci|blender|figma|fruitloops|"
+    r"generalist|vietnam|vietnamese|tiếng việt|multilingual|rubric"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Chặn sớm các job Lập trình / Kỹ thuật phần cứng / Khoa học máy tính / Y-Luật-Thuế chuyên sâu (tiết kiệm token AI)
+NON_TARGET_CODING_AND_TECH_TITLE_RE = re.compile(
+    r"("
+    r"\b(software engineer\w*|swe|frontend|front-end|backend|back-end|full-stack|fullstack|"
+    r"devops|devsecops|sre|cyber\w*|reverse engineering|codebases?|compiler|kernel|"
+    r"python|java|javascript|typescript|c\+\+|golang|rust|ruby|scala|kotlin|swift|sql|"
+    r"visual studio code|unreal engine developer|agent engineer|data engineer\w*|ml engineer\w*|"
+    r"machine learning|ml researcher|data scien\w*|statistician|bioinformatics|"
+    r"chip design|fpga|rtl|mechanical design|optomechanical|electrical design|mechanical engineer\w*|"
+    r"mbse|sysml|aerospace|semiconductor|machinist|ndt|"
+    r"neuroscientist|astrophysics|high-energy physics|materials science|life sciences|"
+    r"physician|surgeon|hospitalist|medical coder|inpatient|urologist|neurologist|oncologist|clinician\w*|"
+    r"attorney|lawyer|litigation|tax preparer|tax practitioner|tax expert|cpa|accounting expert)\b"
+    r"|\(\s*coding\s*\)"
+    r"|-\s*code\b"
+    r")",
+    re.IGNORECASE,
+)
+
 # Tối ưu riêng cho luồng ATS công ty: loại bỏ sớm vị trí văn phòng nội bộ
 ATS_CORPORATE_ROLE_RE = re.compile(
     r"\b("
@@ -56,14 +87,18 @@ ATS_CORPORATE_ROLE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Chặn sớm các job đòi lý lịch an ninh/quân đội nước ngoài trên cả ATS lẫn Marketplace
+# Chặn sớm các job đòi lý lịch an ninh/quân đội nước ngoài
 SECURITY_CLEARANCE_OR_GOV_RE = re.compile(
-    r"\b(nsa|sigint|signals intelligence|military operations|top secret|ts/sci|security clearance|medicare advantage)\b",
+    r"\b(nsa|sigint|signals intelligence|military operations|intelligence\s*&\s*surveillance|top secret|ts/sci|security clearance|medicare advantage)\b",
     re.IGNORECASE,
 )
 
 TITLE_FOREIGN_COUNTRY_TAG_RE = re.compile(
-    r"(\(\s*(us|usa|uk|eu|canada|brazil|india)\s*\)|\b(us parents|south korea|brazil personal|united states|uk\b|eu\b))",
+    r"("
+    r"\(\s*(us|u\.s\.?|usa|uk|eu|europe|latam|japan|canada|brazil|india|nigeria|"
+    r"us-based|us/can based|egypt-based|alaska-based|hawaii-based|australia\s*&\s*new zealand)\s*\)"
+    r"|\b(us parents|south korea|brazil personal|united states|uk\b|eu\b)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -103,29 +138,31 @@ ATS_OTHER_LANGUAGE_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
-GEMINI_SYSTEM_PROMPT = """Bạn là chuyên gia thẩm định cơ hội việc làm từ xa mảng AI Training / RLHF / Evaluation / Paid Assessment cho ứng viên ngồi làm remote từ Việt Nam.
+GEMINI_SYSTEM_PROMPT = """Bạn là trợ lý săn việc cá nhân mảng AI Training / Creative AI / Multimodal / Generalist cho một ứng viên làm remote từ Việt Nam.
 
-Nhiệm vụ: Đọc kỹ tiêu đề, nền tảng, địa điểm và mô tả chi tiết, sau đó chấm điểm khắt khe từ 1–10:
+HỒ SƠ NĂNG LỰC CỦA ỨNG VIÊN (RẤT QUAN TRỌNG):
+- Thế mạnh chuyên môn: Thiết kế đồ họa (Graphic/Brand/UI-UX/Digital Design, Photoshop, Illustrator, Figma), Video & Điện ảnh (Video Editing, Cinematography, Motion, VFX, Premiere, DaVinci, 3D/Blender), Âm thanh & Âm nhạc (Audio, Sound, Music, Voice), Hình ảnh & Nhiếp ảnh (Photo/Image Editing, Photography, Visual Evaluation, Image Annotation), Hội họa & Mỹ thuật (Fine Art, Illustration, Drawing, Painting, Art Curation), Tiếng Việt (Vietnamese), và các công việc Generalist không cần code.
+- ĐIỂM YẾU CẦN TRÁNH TUYỆT ĐỐI: Ứng viên KHÔNG CÓ KỸ NĂNG LẬP TRÌNH (không biết Python, JS, C++, SWE, Data Science, IT/Cloud, Toán-Lý-Hóa-Sinh học thuật, Y-Luật-Kế toán).
 
-1. TIÊU CHÍ CHẤM ĐIỂM (score: 1-10):
-- Điểm cao (8-10) - ĐÁNG NỘP GẤP:
-  + Kèo Paid Assessment / Paid Study / One-time / Per-task ngắn hạn trả tiền rõ ràng mà ứng viên từ Việt Nam tham gia được.
-  + Kèo tuyển đích danh Tiếng Việt (Vietnamese) hoặc Multilingual có mức lương rõ ràng (>= $15/hr) — luôn chấm >= 8 điểm dù nền tảng gắn nhãn standard hay evergreen.
-  + Dự án cụ thể mảng AI Rubric / RLHF Evaluation / Audio-Voice / STEM / Coding / Toán-Lý-Hóa, hoặc Generalist có yêu cầu cụ thể & mức trả cao rõ rệt (>= $50/hr).
-- Điểm trung bình (5-6) - KHÔNG BÁO KHẨN:
-  + Ngành nghề truyền thống hẹp ngoài AI/STEM/Ngôn ngữ (vd: Travel Agent, Procurement Clerk, HR, Kế toán...) dùng văn mẫu tuyển dụng chung chung.
-- Điểm thấp (1-4) - LOẠI BỎ:
-  + Tin đăng tuyển "Generalist" chung chung mang tính gom hồ sơ chờ ("talent pool", "waitlist", "future opportunities", hoặc tin tiêu đề chỉ ghi "Generalist" mức lương trung bình kèm văn mẫu chung chung kiểu "apply your expertise to help train next-generation AI systems... wide range of subject matter" mà không nêu dự án/nhiệm vụ cụ thể).
-  + Công việc đòi hỏi giấy phép hành nghề hoặc lý lịch nội địa nước ngoài mà ứng viên ngồi tại Việt Nam không có (bác sĩ MD/DO Mỹ, mã hóa y tế ICD/AHIMA Mỹ, luật sư Bar Mỹ, quân sự/tình báo Ukraine/NATO...).
-  + Bài thảo luận/hỏi đáp trên Reddit không có kèo mới, nhân sự văn phòng nội bộ, hoặc tin lùa gà.
+NHIỆM VỤ CHẤM ĐIỂM (score: 1-10):
+- Điểm rất cao (9-10) - ĐÚNG TỦ CHUYÊN MÔN SÁNG TẠO / TIẾNG VIỆT:
+  + Công việc AI Training / Evaluation / Contributor / Expert về: Thiết kế đồ họa, Mỹ thuật, Hội họa, Minh họa, Hình ảnh, Nhiếp ảnh, Video, Dựng phim, 3D, Âm thanh, Âm nhạc, Thu âm/Đánh giá giọng nói, hoặc sử dụng phần mềm sáng tạo (Photoshop, Illustrator, Premiere, DaVinci, Blender, FL Studio...).
+  + Công việc tuyển đích danh Tiếng Việt (Vietnamese) hoặc Paid Photo/Video/Audio Contributor mà người ở Việt Nam làm được.
+- Điểm cao (7-8) - GENERALIST & PAID ASSESSMENT KHÔNG CẦN CODE:
+  + Các công việc Generalist (AI Trainer Generalist, Generalist Expert, Rubric Reviewer Generalist, AI Agent/Product Tester dùng thử sản phẩm thực tế, Multimodal/Visual/Search Rater, Paid Assessment / Paid Survey ngắn hạn) KHÔNG yêu cầu lập trình và cho phép làm từ Việt Nam (kể cả mức lương từ $12-$35/hr vẫn chấm 7-8 điểm vì ứng viên ưu tiên dòng Generalist!).
+- Điểm trung bình (5-6) - KHÔNG BÁO:
+  + Các ngành dịch vụ/văn phòng phổ thông không liên quan đến Sáng tạo hay Generalist AI (vd: Chăm sóc khách hàng ngành hàng không/viễn thông, Mua sắm hàng hóa, Nhân viên siêu thị, Du lịch...).
+- Điểm thấp (1-3) - LOẠI BỎ NGAY:
+  + MỌI công việc đòi hỏi kỹ năng lập trình / viết code / kỹ thuật phần mềm / khoa học dữ liệu / kỹ sư cơ khí-điện tử / nghiên cứu Toán-Lý-Hóa-Sinh-Y-Luật-Thuế (luôn chấm 1-2 điểm!).
+  + Tin thảo luận/than phiền trên Reddit không có kèo tuyển dụng thật, tin nhân sự nội bộ tại văn phòng công ty, hoặc tin lùa gà.
 
-2. TIÊU CHÍ ĐỊA LÝ VIỆT NAM (vn_eligible: bool):
-- True: Cho phép ứng viên cư trú và làm remote từ Việt Nam (Global / Worldwide / VNM Allowed / Vietnam Eligible) VÀ không đòi hỏi giấy phép/quốc tịch nước ngoài.
-- False: Khóa quốc gia ngoài Việt Nam, đòi hỏi chứng chỉ hành nghề/an ninh nội địa nước ngoài (như quân sự Ukraine, y tế Mỹ), hoặc ngôn ngữ bản địa nước khác.
+TIÊU CHÍ ĐỊA LÝ VIỆT NAM (vn_eligible: bool):
+- True: Cho phép ứng viên cư trú và làm remote từ Việt Nam (Global / Worldwide / VNM Allowed / Vietnam Eligible) VÀ không đòi hỏi giấy phép/thiết bị khóa cứng nội địa nước ngoài.
+- False: Khóa quốc gia tại Mỹ/Anh/EU/LATAM/Nhật..., đòi hỏi chứng chỉ hành nghề nước ngoài, hoặc ngôn ngữ bản địa nước khác.
 
-3. ĐỊNH DẠNG ĐẦU RA:
-- short_summary_vi: Viết ĐÚNG 2 dòng tiếng Việt súc tích nêu tên kèo, mức trả tiền, yêu cầu chính và lý do chấm điểm.
-- pay_rate: Ghi rõ con số thù lao (vd: "$40/hr", "$85-$110/hr", "$120/task"), nếu không có ghi "Không nêu rõ".
+ĐỊNH DẠNG ĐẦU RA:
+- short_summary_vi: Viết ĐÚNG 2 dòng tiếng Việt súc tích nêu tên công việc, mảng kỹ năng (Thiết kế/Video/Audio/Mỹ thuật/Generalist), mức thù lao và yêu cầu chính.
+- pay_rate: Ghi rõ con số thù lao (vd: "$30-$40/hr", "$50-$105/hr", "$15/hr"), nếu không có ghi "Không nêu rõ".
 """
 
 
@@ -183,8 +220,8 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
     Bộ lọc Lớp 1 (Code thuần, không tốn token AI):
     - Làm sạch URL & cập nhật cờ has_ref.
     - Chặn từ khóa lùa gà / giới hạn khu vực cấm.
+    - Chặn sớm job Lập trình / Kỹ thuật cứng / Y-Luật-Thuế không thuộc hồ sơ Sáng tạo & Generalist.
     - Chặn sớm job bị Mercor/ATS khóa ngoài Việt Nam hoặc ngôn ngữ bản địa nước khác.
-    Trả về: (passed: bool, reject_reason: str)
     """
     clean_main_url, main_ref = sanitize_url(job.url)
     job.url = clean_main_url
@@ -203,7 +240,15 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
     if SECURITY_CLEARANCE_OR_GOV_RE.search(job.title):
         return False, "Yêu cầu an ninh/quân sự/bảo hiểm nội địa nước ngoài"
 
-    # 2. Bộ lọc riêng cho Mercor Explore & Micro1 Marketplace
+    # 2. Chặn ngay từ tiêu đề các job chuyên môn Lập trình / Kỹ thuật cứng / Y-Luật-Thuế
+    if NON_TARGET_CODING_AND_TECH_TITLE_RE.search(job.title):
+        return False, f"Job lập trình/kỹ thuật/chuyên ngành ngoài mục tiêu ({job.title})"
+
+    # Chặn tiêu đề dùng ký tự tiếng Nhật/Trung/Hàn đặc thù vùng nước ngoài (vd: 在宅ビデオ撮影スタッフ)
+    if re.search(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", job.title):
+        return False, "Tiêu đề ngôn ngữ Đông Á bản địa"
+
+    # 3. Bộ lọc riêng cho Mercor Explore & Micro1 Marketplace
     if job.source_type in ("mercor_explore", "micro1"):
         loc_lower = job.location.lower()
         if "ineligible for vietnam" in loc_lower or loc_lower.startswith("restricted"):
@@ -218,7 +263,7 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
 
         return True, "OK"
 
-    # 3. Bộ lọc tiết kiệm token riêng cho luồng Public ATS công ty
+    # 4. Bộ lọc tiết kiệm token riêng cho luồng Public ATS công ty
     if job.source_type in ("greenhouse", "lever", "ashby"):
         if ATS_CORPORATE_ROLE_RE.search(job.title):
             return False, "Vị trí vận hành/văn phòng nội bộ trên ATS"

@@ -142,6 +142,45 @@ class TestAIJobRadarCore(unittest.TestCase):
         self.assertTrue(passed_vn)
         self.assertFalse(passed_us)
 
+    def test_layer1_blocks_coding_and_passes_creative_generalist(self) -> None:
+        coding_titles = [
+            "Large Codebases and Frameworks (SWE)",
+            "Life Sciences Research Expert (Python)",
+            "Materials Science Expert (Coding)",
+            "Senior Software Engineer",
+            "Application Users - Visual Studio Code on macOS - Code",
+        ]
+        for title in coding_titles:
+            job = JobItem(
+                id="micro1:code1",
+                source_type="micro1",
+                platform="Micro1 Jobs",
+                title=title,
+                url="https://jobs.micro1.ai/post/1",
+                location="Remote",
+            )
+            passed, _ = apply_layer1_filter(job)
+            self.assertFalse(passed, f"Lẽ ra phải chặn job lập trình: {title}")
+
+        creative_titles = [
+            "Graphic and Editorial Design Expert",
+            "Film & Video Craft Expert (Camera, VFX, Editing & Performance)",
+            "Application Users - Photoshop on Windows - Generalist",
+            "Photo and Visual Editors",
+            "Generalist",
+        ]
+        for title in creative_titles:
+            job = JobItem(
+                id="mercor_explore:cr1",
+                source_type="mercor_explore",
+                platform="Mercor Explore",
+                title=title,
+                url="https://work.mercor.com/jobs/list_1/test",
+                location="Remote (Global / VNM Allowed)",
+            )
+            passed, reason = apply_layer1_filter(job)
+            self.assertTrue(passed, f"Lẽ ra phải giữ job sáng tạo/generalist '{title}': {reason}")
+
     def test_micro1_portal_fetcher(self) -> None:
         mock_client = MagicMock()
         mock_resp = MagicMock()
