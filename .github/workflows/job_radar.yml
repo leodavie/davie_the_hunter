@@ -3,7 +3,7 @@ name: AI Job Radar
 on:
   schedule:
     # Chạy tự động mỗi 30 phút (24/7)
-    - cron: "*/30 * * * *"
+    - - cron: "11,41 * * * *"
   workflow_dispatch:
     inputs:
       seed:
