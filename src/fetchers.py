@@ -23,13 +23,24 @@ HTML_TAG_RE = re.compile(r"<[^>]+>")
 HREF_RE = re.compile(r'href=["\'](https?://[^"\'\s>]+)["\']', re.IGNORECASE)
 WHITESPACE_RE = re.compile(r"[ \t]+")
 MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+NEXT_RSC_CHUNK_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)')
+
+BROWSER_LIKE_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def slugify_title(title: str) -> str:
+    slug = SLUG_NON_ALNUM_RE.sub("-", title.lower()).strip("-")
+    return slug[:80] or "job"
 
 
 def html_to_text(raw_html: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
     """Chuyển HTML sang plain text gọn gàng để tiết kiệm token cho Gemini."""
     if not raw_html:
         return ""
-    # Giải mã tối đa 2 lần phòng trường hợp Greenhouse/Reddit double-escape HTML entities
     unescaped = html.unescape(html.unescape(raw_html))
     unescaped = re.sub(r"<br\s*/?>", "\n", unescaped, flags=re.IGNORECASE)
     unescaped = re.sub(r"</(p|div|li|tr|h[1-6])>", "\n", unescaped, flags=re.IGNORECASE)
@@ -120,7 +131,6 @@ def fetch_reddit_rss_feed(client: httpx.Client, name: str, url: str) -> list[Job
 
     items: list[JobItem] = []
 
-    # Atom 1.0 (chuẩn mặc định của Reddit .rss)
     entries = root.findall("atom:entry", ATOM_NS)
     if entries:
         for entry in entries:
@@ -163,7 +173,6 @@ def fetch_reddit_rss_feed(client: httpx.Client, name: str, url: str) -> list[Job
             )
         return items
 
-    # Dự phòng RSS 2.0 (<rss><channel><item>)
     for item_el in root.findall(".//item"):
         raw_id = (item_el.findtext("guid") or "").strip()
         title = html.unescape((item_el.findtext("title") or "").strip())
@@ -190,10 +199,286 @@ def fetch_reddit_rss_feed(client: httpx.Client, name: str, url: str) -> list[Job
                 content=html_to_text(raw_desc),
                 location="Remote / Online",
                 published_at=published,
-                has_ref=(url_has_ref or ext_has_ref),
+                has_ref=has_ref if (has_ref := (url_has_ref or ext_has_ref)) else False,
             )
         )
     return items
+
+
+def _format_mercor_rate(item: dict[str, Any]) -> str:
+    r_min = item.get("rateMin")
+    r_max = item.get("rateMax")
+    hourly = item.get("hourlyPayRate")
+    freq = str(item.get("payRateFrequency") or "hourly").strip()
+    freq_label = {
+        "hourly": "/hr",
+        "per-task": "/task (Paid Task)",
+        "one-time": " one-time (Paid Study/Assessment)",
+    }.get(freq, f" ({freq})")
+
+    if r_min is not None and r_max is not None:
+        if float(r_min) == float(r_max):
+            return f"${r_min:g}{freq_label}"
+        return f"${r_min:g}-${r_max:g}{freq_label}"
+    if hourly is not None:
+        return f"${hourly:g}/hr"
+    return "Không nêu rõ"
+
+
+def _resolve_mercor_vn_location(item: dict[str, Any]) -> str:
+    inel_res = item.get("ineligibleResidenceLocation") or []
+    inel_loc = item.get("ineligibleLocation") or []
+    el_res = item.get("eligibleResidenceLocation") or []
+    el_loc = item.get("eligibleLocation") or []
+
+    if "VNM" in inel_res or "VNM" in inel_loc:
+        return "Ineligible for Vietnam (VNM blocked)"
+    if el_res and "VNM" not in el_res:
+        sample = ", ".join(str(c) for c in el_res[:4])
+        return f"Restricted Residence ({sample})"
+    if el_loc and "VNM" not in el_loc:
+        sample = ", ".join(str(c) for c in el_loc[:4])
+        return f"Restricted Location ({sample})"
+    if "VNM" in el_res or "VNM" in el_loc:
+        return "Vietnam Eligible (Remote)"
+    base_loc = str(item.get("location") or "Remote").strip()
+    return f"{base_loc} (Global / VNM Allowed)"
+
+
+def fetch_mercor_explore(client: httpx.Client, display_name: str = "Mercor Explore") -> list[JobItem]:
+    """
+    Quét trang việc làm công khai https://work.mercor.com/explore qua API JSON công khai
+    https://aws.api.mercor.com/work/listings-explore-page (không đăng nhập).
+    """
+    api_url = "https://aws.api.mercor.com/work/listings-explore-page"
+    headers = {
+        "User-Agent": BROWSER_LIKE_UA,
+        "Accept": "application/json, text/plain, */*",
+        "Origin": "https://work.mercor.com",
+        "Referer": "https://work.mercor.com/",
+    }
+    try:
+        resp = client.get(api_url, headers=headers)
+        resp.raise_for_status()
+        payload = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("[Mercor Explore] Không thể quét API công khai: %s", exc)
+        return []
+
+    listings = payload.get("listings", []) if isinstance(payload, dict) else []
+    results: list[JobItem] = []
+
+    for item in listings:
+        if str(item.get("status") or "active").lower() != "active":
+            continue
+        listing_id = str(item.get("listingId") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not listing_id or not title:
+            continue
+
+        slug = slugify_title(title)
+        clean_url = f"https://work.mercor.com/jobs/{listing_id}/{slug}"
+        rate_str = _format_mercor_rate(item)
+        listing_type = str(item.get("listingType") or "standard").strip()
+        commitment = str(item.get("commitment") or "").strip()
+        freq = str(item.get("payRateFrequency") or "hourly").strip()
+        domain = str(item.get("listingDomain") or "").strip()
+        hours = item.get("hoursPerWeek")
+        location = _resolve_mercor_vn_location(item)
+
+        type_note = (
+            "evergreen (tin thường trực / gom hồ sơ talent pool)"
+            if listing_type == "evergreen"
+            else "standard (dự án đang mở tuyển)"
+        )
+        meta_header = (
+            f"Mức trả thù lao: {rate_str}\n"
+            f"Phân loại Mercor: {type_note}\n"
+            f"Hình thức: {commitment} | Tần suất trả: {freq}"
+            + (f" | Số giờ/tuần: {hours}" if hours else "")
+            + (f"\nLĩnh vực: {domain}" if domain else "")
+        )
+        desc_text = html_to_text(str(item.get("description") or ""), max_chars=3000)
+        full_content = f"{meta_header}\n\n{desc_text}".strip()
+
+        results.append(
+            JobItem(
+                id=f"mercor_explore:{listing_id}",
+                source_type="mercor_explore",
+                platform=display_name,
+                title=title,
+                url=clean_url,
+                raw_url=clean_url,
+                content=full_content,
+                location=location,
+                published_at=str(item.get("postedAt") or item.get("createdAt") or ""),
+                has_ref=False,
+            )
+        )
+
+    # Sắp xếp bài đăng mới nhất lên đầu để ưu tiên chấm kèo mới mở
+    results.sort(key=lambda j: j.published_at, reverse=True)
+    return results
+
+
+def _format_micro1_rate(item: dict[str, Any]) -> str:
+    rate_obj = item.get("ideal_hourly_rate")
+    if isinstance(rate_obj, dict):
+        r_min = rate_obj.get("min")
+        r_max = rate_obj.get("max")
+        if r_min is not None and r_max is not None:
+            if float(r_min) == float(r_max):
+                return f"${r_min:g}/hr"
+            return f"${r_min:g}-${r_max:g}/hr"
+        if r_max is not None:
+            return f"Up to ${r_max:g}/hr"
+        if r_min is not None:
+            return f"From ${r_min:g}/hr"
+    return "Không nêu rõ"
+
+
+def fetch_micro1_portal(
+    client: httpx.Client,
+    display_name: str = "Micro1 Jobs",
+    max_pages: int = 4,
+) -> list[JobItem]:
+    """
+    Quét trang việc làm công khai https://www.micro1.ai/jobs (redirect tới /experts/opportunities)
+    thông qua API JSON công khai POST https://prod-api.micro1.ai/api/v1/job/portal (không đăng nhập).
+    """
+    headers = {
+        "User-Agent": BROWSER_LIKE_UA,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Origin": "https://www.micro1.ai",
+        "Referer": "https://www.micro1.ai/",
+    }
+    body = {"action": "get_all_jobs", "filters": {"type": ["EXPERT"]}}
+    results: list[JobItem] = []
+    seen_ids: set[str] = set()
+    limit = 100
+
+    for page in range(1, max_pages + 1):
+        if page > 1:
+            time.sleep(0.4)
+        api_url = f"https://prod-api.micro1.ai/api/v1/job/portal?page={page}&limit={limit}&keyword="
+        try:
+            resp = client.post(api_url, json=body, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("[Micro1] Lỗi khi quét trang %d: %s", page, exc)
+            break
+
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        total = int(payload.get("total") or 0) if isinstance(payload, dict) else 0
+        if not isinstance(rows, list) or not rows:
+            break
+
+        for item in rows:
+            job_uuid = str(item.get("job_id") or "").strip()
+            title = str(item.get("job_name") or "").strip()
+            if not job_uuid or not title or job_uuid in seen_ids:
+                continue
+            seen_ids.add(job_uuid)
+
+            raw_url = str(
+                item.get("apply_url") or f"https://jobs.micro1.ai/post/{job_uuid}"
+            ).strip()
+            clean_url, has_ref = sanitize_url(raw_url)
+            rate_str = _format_micro1_rate(item)
+            role_type = str(item.get("role_type") or "").strip()
+            domain_slug = str(item.get("domain_slug") or "").strip()
+            job_type = str(item.get("job_type") or "").strip()
+            loc_type = str(item.get("location_type") or "Remote").strip()
+            skills = [str(s).strip() for s in (item.get("skills") or []) if str(s).strip()]
+            tags = [str(t).strip() for t in (item.get("job_tags") or []) if str(t).strip()]
+
+            meta_lines = [
+                f"Mức trả thù lao: {rate_str}",
+                f"Role type: {role_type or 'N/A'} | Domain: {domain_slug or 'N/A'} | Job type: {job_type or 'N/A'}",
+            ]
+            if skills:
+                meta_lines.append(f"Kỹ năng yêu cầu: {', '.join(skills[:15])}")
+            if tags:
+                meta_lines.append(f"Tags: {', '.join(tags[:10])}")
+
+            results.append(
+                JobItem(
+                    id=f"micro1:{job_uuid}",
+                    source_type="micro1",
+                    platform=display_name,
+                    title=title,
+                    url=clean_url,
+                    raw_url=raw_url,
+                    content="\n".join(meta_lines),
+                    location=loc_type or "Remote",
+                    published_at=str(item.get("date_posted") or ""),
+                    has_ref=has_ref,
+                )
+            )
+
+        if len(rows) < limit or (total and page * limit >= total):
+            break
+
+    return results
+
+
+def enrich_micro1_job_detail(client: httpx.Client, job: JobItem) -> tuple[bool, str]:
+    """
+    Lấy thêm mô tả chi tiết & danh sách quốc gia hợp lệ (JSON-LD trong SSR HTML)
+    cho các ứng viên Micro1 vượt qua Lớp 1 trước khi gọi Gemini.
+    Trả về (vn_allowed, note).
+    """
+    if job.source_type != "micro1":
+        return True, "OK"
+
+    try:
+        resp = client.get(job.url, headers={"User-Agent": BROWSER_LIKE_UA})
+        if resp.status_code >= 400:
+            return True, "Không đọc được trang chi tiết, giữ nguyên dữ liệu tóm tắt"
+    except httpx.HTTPError:
+        return True, "Lỗi mạng nhẹ khi tải chi tiết, giữ nguyên dữ liệu tóm tắt"
+
+    chunks: list[str] = []
+    for match in NEXT_RSC_CHUNK_RE.finditer(resp.text):
+        try:
+            chunks.append(json.loads(match.group(1)))
+        except ValueError:
+            continue
+
+    for chunk in chunks:
+        if '"@type":"JobPosting"' not in chunk and '"@type": "JobPosting"' not in chunk:
+            continue
+        try:
+            start = chunk.find("{")
+            ld_data = json.loads(chunk[start:])
+        except ValueError:
+            continue
+
+        reqs = ld_data.get("applicantLocationRequirements") or []
+        if isinstance(reqs, dict):
+            reqs = [reqs]
+        countries = [
+            str(r.get("name", "")).strip()
+            for r in reqs
+            if isinstance(r, dict) and r.get("name")
+        ]
+        if countries:
+            vn_ok = any(c.lower() in ("vietnam", "viet nam", "global", "worldwide") for c in countries)
+            if not vn_ok:
+                sample = ", ".join(countries[:5])
+                job.location = f"Restricted ({sample})"
+                return False, f"Micro1 giới hạn quốc gia ứng tuyển (không có Vietnam: {sample})"
+            job.location = "Vietnam Eligible (Remote)"
+
+        desc_html = str(ld_data.get("description") or "")
+        if desc_html:
+            desc_plain = html_to_text(desc_html, max_chars=2800)
+            job.content = f"{job.content}\n\nChi tiết công việc:\n{desc_plain}"
+        break
+
+    return True, "OK"
 
 
 def fetch_greenhouse_board(client: httpx.Client, company_slug: str, display_name: str) -> list[JobItem]:
@@ -359,7 +644,14 @@ def fetch_ashby_board(client: httpx.Client, company_slug: str, display_name: str
     return results
 
 
-def fetch_all_jobs(config: dict[str, Any]) -> list[JobItem]:
+def _matches_source_filter(tokens: set[str] | None, *names: str) -> bool:
+    if not tokens:
+        return True
+    lowered = " ".join(names).lower()
+    return any(tok in lowered for tok in tokens)
+
+
+def fetch_all_jobs(config: dict[str, Any], only_sources: set[str] | None = None) -> list[JobItem]:
     """Quét tuần tự tất cả nguồn bật (enabled=true), cô lập lỗi từng nguồn."""
     all_jobs: list[JobItem] = []
     default_headers = {
@@ -367,23 +659,47 @@ def fetch_all_jobs(config: dict[str, Any]) -> list[JobItem]:
         "Accept": "application/json, text/plain, */*",
     }
 
-    with httpx.Client(timeout=15.0, follow_redirects=True, headers=default_headers) as client:
+    with httpx.Client(timeout=20.0, follow_redirects=True, headers=default_headers) as client:
         # 1. Luồng Reddit RSS
         reddit_feeds = config.get("reddit_rss", [])
-        for idx, feed in enumerate(reddit_feeds):
+        reddit_idx = 0
+        for feed in reddit_feeds:
             if not feed.get("enabled", True):
                 continue
             name = feed.get("name") or feed.get("url", "Reddit")
             url = feed.get("url", "")
-            if not url:
+            if not url or not _matches_source_filter(only_sources, "reddit", name):
                 continue
-            if idx > 0:
-                time.sleep(0.8)  # Tránh burst rate-limit trên Reddit
+            if reddit_idx > 0:
+                time.sleep(0.8)
+            reddit_idx += 1
             fetched = fetch_reddit_rss_feed(client, name=name, url=url)
             logger.info("[Reddit RSS] %s -> %d bài viết", name, len(fetched))
             all_jobs.extend(fetched)
 
-        # 2. Luồng Public ATS APIs
+        # 2. Luồng Chợ việc làm AI công khai (Mercor Explore & Micro1)
+        marketplaces = config.get("marketplaces", {})
+
+        mercor_cfg = marketplaces.get("mercor_explore", {})
+        if mercor_cfg.get("enabled", False) and _matches_source_filter(
+            only_sources, "mercor", "mercor_explore", str(mercor_cfg.get("name", ""))
+        ):
+            m_name = str(mercor_cfg.get("name") or "Mercor Explore")
+            fetched = fetch_mercor_explore(client, display_name=m_name)
+            logger.info("[Marketplace] %s -> %d tin tuyển dụng", m_name, len(fetched))
+            all_jobs.extend(fetched)
+
+        micro1_cfg = marketplaces.get("micro1", {})
+        if micro1_cfg.get("enabled", False) and _matches_source_filter(
+            only_sources, "micro1", str(micro1_cfg.get("name", ""))
+        ):
+            u_name = str(micro1_cfg.get("name") or "Micro1 Jobs")
+            max_pages = int(micro1_cfg.get("max_pages") or 4)
+            fetched = fetch_micro1_portal(client, display_name=u_name, max_pages=max_pages)
+            logger.info("[Marketplace] %s -> %d tin tuyển dụng", u_name, len(fetched))
+            all_jobs.extend(fetched)
+
+        # 3. Luồng Public ATS APIs
         ats_boards = config.get("ats_boards", {})
         ats_dispatch = {
             "greenhouse": fetch_greenhouse_board,
@@ -397,7 +713,7 @@ def fetch_all_jobs(config: dict[str, Any]) -> list[JobItem]:
                     continue
                 slug = str(board.get("company", "")).strip()
                 display_name = str(board.get("name") or slug).strip()
-                if not slug:
+                if not slug or not _matches_source_filter(only_sources, ats_type, slug, display_name):
                     continue
                 fetched = handler(client, company_slug=slug, display_name=display_name)
                 logger.info("[%s] %s -> %d tin tuyển dụng", ats_type.capitalize(), display_name, len(fetched))

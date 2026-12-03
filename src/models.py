@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field
 class JobItem(BaseModel):
     """Chuẩn hóa một bài đăng Reddit hoặc tin tuyển dụng ATS."""
 
-    id: str = Field(..., description="Khóa định danh duy nhất (vd: reddit:t3_abc hoặc ashby:mercor:123)")
-    source_type: Literal["reddit", "greenhouse", "lever", "ashby"]
+    id: str = Field(..., description="Khóa định danh duy nhất (vd: reddit:t3_abc hoặc mercor_explore:list_123)")
+    source_type: Literal["reddit", "greenhouse", "lever", "ashby", "mercor_explore", "micro1"]
     platform: str = Field(..., description="Tên nguồn hiển thị (vd: r/mercor_ai, Mercor, Scale AI)")
     title: str
     url: str = Field(..., description="Link sạch đã loại bỏ tham số referral/tracking")

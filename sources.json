@@ -26,6 +26,19 @@
       "enabled": true
     }
   ],
+  "marketplaces": {
+    "mercor_explore": {
+      "name": "Mercor Explore",
+      "page_url": "https://work.mercor.com/explore",
+      "enabled": true
+    },
+    "micro1": {
+      "name": "Micro1 Jobs",
+      "page_url": "https://www.micro1.ai/jobs",
+      "max_pages": 4,
+      "enabled": true
+    }
+  },
   "ats_boards": {
     "greenhouse": [
       { "company": "scaleai", "name": "Scale AI", "enabled": true },
@@ -38,7 +51,7 @@
       { "company": "hive", "name": "Hive AI", "enabled": false }
     ],
     "ashby": [
-      { "company": "mercor", "name": "Mercor", "enabled": true },
+      { "company": "mercor", "name": "Mercor Corporate", "enabled": false },
       { "company": "surge-ai", "name": "Surge AI", "enabled": true }
     ]
   }

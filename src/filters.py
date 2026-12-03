@@ -28,7 +28,7 @@ REF_QUERY_KEYS = {
 }
 
 # Các tham số tracking rác cần dọn sạch (không tính là ref cảnh báo)
-TRACKING_QUERY_PREFIXES = ("utm_", "fbclid", "gclid", "mc_cid", "mc_eid", "gh_src")
+TRACKING_QUERY_PREFIXES = ("utm_", "fbclid", "gclid", "mc_cid", "mc_eid", "gh_src", "returnpath")
 
 # Lớp 1: Từ khóa lùa gà / giới hạn khu vực không hợp lệ cho người làm từ Việt Nam
 BLOCKED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -44,7 +44,7 @@ BLOCKED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 INLINE_URL_RE = re.compile(r"https?://[^\s<>()\"'\]]+", re.IGNORECASE)
 
-# Tối ưu riêng cho luồng ATS công ty: loại bỏ sớm vị trí văn phòng nội bộ / khóa cứng US-EU / ngôn ngữ bản địa khác
+# Tối ưu riêng cho luồng ATS công ty: loại bỏ sớm vị trí văn phòng nội bộ
 ATS_CORPORATE_ROLE_RE = re.compile(
     r"\b("
     r"account executive|director of sales|enterprise sales|business development|"
@@ -56,8 +56,19 @@ ATS_CORPORATE_ROLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Chặn sớm các job đòi lý lịch an ninh/quân đội nước ngoài trên cả ATS lẫn Marketplace
+SECURITY_CLEARANCE_OR_GOV_RE = re.compile(
+    r"\b(nsa|sigint|signals intelligence|military operations|top secret|ts/sci|security clearance|medicare advantage)\b",
+    re.IGNORECASE,
+)
+
+TITLE_FOREIGN_COUNTRY_TAG_RE = re.compile(
+    r"(\(\s*(us|usa|uk|eu|canada|brazil|india)\s*\)|\b(us parents|south korea|brazil personal|united states|uk\b|eu\b))",
+    re.IGNORECASE,
+)
+
 ATS_LOC_VN_OR_GLOBAL_RE = re.compile(
-    r"\b(vietnam|vietnamese|hanoi|ho chi minh|global|worldwide|international|anywhere|apac|asia)\b",
+    r"\b(vietnam|vietnamese|vnm|hanoi|ho chi minh|global|worldwide|international|anywhere|apac|asia)\b",
     re.IGNORECASE,
 )
 
@@ -85,7 +96,7 @@ ATS_OTHER_LANGUAGE_TITLE_RE = re.compile(
     r"polish|dutch|czech|greek|hebrew|hungarian|romanian|slovak|slovenian|ukrainian|"
     r"bulgarian|croatian|lithuanian|latvian|estonian|georgian|armenian|kazakh|uzbek|"
     r"tagalog|thai|indonesian|malay|hindi|bengali|tamil|telugu|marathi|gujarati|urdu|"
-    r"punjabi|maltese|luxembourgish|chinese|mandarin|cantonese|"
+    r"punjabi|maltese|luxembourgish|chinese|mandarin|cantonese|scottish|"
     r"arabic|swahili|hausa|yoruba|amharic|zulu|somali|pashto|farsi|persian|turkish|"
     r"french|german|spanish|italian|portuguese|russian|japanese|korean"
     r")\b",
@@ -94,28 +105,27 @@ ATS_OTHER_LANGUAGE_TITLE_RE = re.compile(
 
 GEMINI_SYSTEM_PROMPT = """Bạn là chuyên gia thẩm định cơ hội việc làm từ xa mảng AI Training / RLHF / Evaluation / Paid Assessment cho ứng viên ngồi làm remote từ Việt Nam.
 
-Nhiệm vụ: Đọc tiêu đề, nguồn, địa điểm và nội dung bài đăng/tin tuyển dụng, sau đó đánh giá khắt khe theo thang điểm 1–10:
+Nhiệm vụ: Đọc kỹ tiêu đề, nền tảng, địa điểm và mô tả chi tiết, sau đó chấm điểm khắt khe từ 1–10:
 
 1. TIÊU CHÍ CHẤM ĐIỂM (score: 1-10):
-- Điểm cao (8-10):
-  + Kèo Paid Assessment / Paid Test / Paid Study ngắn hạn có trả tiền ngay cho bài test/khảo sát/thu âm/đánh giá.
-  + Dự án AI Trainer / Generalist / Rubric / Audio / Evaluation / Coding / STEM / Tiếng Việt (Vietnamese) / Global / Multilingual MỚI MỞ TUYỂN thật sự, đặc biệt ưu tiên khi ghi rõ mức thù lao ($/hr hoặc $/task).
-- Điểm trung bình (5-7):
-  + Tin tuyển AI Trainer / Data Annotator / Rater thật sự và mở cho Global/Việt Nam, nhưng thiếu thông tin mức lương hoặc yêu cầu chuyên môn quá hẹp.
-  + Lưu ý: Chỉ những kèo thực sự đáng nộp ngay (score >= 7) mới được báo về điện thoại cho người dùng.
-- Điểm thấp (1-4):
-  + Tin tuyển kiểu gom hồ sơ chờ "talent pool", "waitlist", "future opportunities", "evergreen generalist".
-  + Bài thảo luận trên Reddit: user hỏi đáp, than phiền EQ/hết việc, hỏi lịch thanh toán, khoe thu nhập, review nền tảng mà KHÔNG công bố dự án/kèo mới mở kèm cách ứng tuyển.
-  + Vị trí nhân sự nội bộ toàn thời gian tại văn phòng công ty (Software Engineer nội bộ, Sales, Marketing, HR...) không phải công việc AI Trainer / Contributor / Evaluator / Paid Assessment.
-  + Kèo mập mờ không rõ tên nền tảng, câu tương tác lùa gà, mua bán tài khoản.
+- Điểm cao (8-10) - ĐÁNG NỘP GẤP:
+  + Kèo Paid Assessment / Paid Study / One-time / Per-task ngắn hạn trả tiền rõ ràng mà ứng viên từ Việt Nam tham gia được.
+  + Kèo tuyển đích danh Tiếng Việt (Vietnamese) hoặc Multilingual có mức lương rõ ràng (>= $15/hr) — luôn chấm >= 8 điểm dù nền tảng gắn nhãn standard hay evergreen.
+  + Dự án cụ thể mảng AI Rubric / RLHF Evaluation / Audio-Voice / STEM / Coding / Toán-Lý-Hóa, hoặc Generalist có yêu cầu cụ thể & mức trả cao rõ rệt (>= $50/hr).
+- Điểm trung bình (5-6) - KHÔNG BÁO KHẨN:
+  + Ngành nghề truyền thống hẹp ngoài AI/STEM/Ngôn ngữ (vd: Travel Agent, Procurement Clerk, HR, Kế toán...) dùng văn mẫu tuyển dụng chung chung.
+- Điểm thấp (1-4) - LOẠI BỎ:
+  + Tin đăng tuyển "Generalist" chung chung mang tính gom hồ sơ chờ ("talent pool", "waitlist", "future opportunities", hoặc tin tiêu đề chỉ ghi "Generalist" mức lương trung bình kèm văn mẫu chung chung kiểu "apply your expertise to help train next-generation AI systems... wide range of subject matter" mà không nêu dự án/nhiệm vụ cụ thể).
+  + Công việc đòi hỏi giấy phép hành nghề hoặc lý lịch nội địa nước ngoài mà ứng viên ngồi tại Việt Nam không có (bác sĩ MD/DO Mỹ, mã hóa y tế ICD/AHIMA Mỹ, luật sư Bar Mỹ, quân sự/tình báo Ukraine/NATO...).
+  + Bài thảo luận/hỏi đáp trên Reddit không có kèo mới, nhân sự văn phòng nội bộ, hoặc tin lùa gà.
 
 2. TIÊU CHÍ ĐỊA LÝ VIỆT NAM (vn_eligible: bool):
-- True: Tuyển Global / Worldwide / International / APAC / Việt Nam (Vietnam, Vietnamese), hoặc bài đăng trên nền tảng cho phép người Việt tham gia mà không ghi giới hạn quốc gia phương Tây.
-- False: Ghi rõ chỉ nhận công dân/cư trú tại Mỹ, Anh, Canada, EU, Úc, hoặc ngôn ngữ bản địa nước khác (không có tiếng Việt/tiếng Anh/Multilingual).
+- True: Cho phép ứng viên cư trú và làm remote từ Việt Nam (Global / Worldwide / VNM Allowed / Vietnam Eligible) VÀ không đòi hỏi giấy phép/quốc tịch nước ngoài.
+- False: Khóa quốc gia ngoài Việt Nam, đòi hỏi chứng chỉ hành nghề/an ninh nội địa nước ngoài (như quân sự Ukraine, y tế Mỹ), hoặc ngôn ngữ bản địa nước khác.
 
 3. ĐỊNH DẠNG ĐẦU RA:
-- short_summary_vi: Viết ĐÚNG 2 dòng tiếng Việt ngắn gọn, đi thẳng vào tên kèo/dự án, yêu cầu chính và lý do nên nộp gấp.
-- pay_rate: Ghi rõ con số thù lao nếu bài có đề cập (ví dụ: "$25-$35/hr", "$40 flat"), nếu không có ghi "Không nêu rõ".
+- short_summary_vi: Viết ĐÚNG 2 dòng tiếng Việt súc tích nêu tên kèo, mức trả tiền, yêu cầu chính và lý do chấm điểm.
+- pay_rate: Ghi rõ con số thù lao (vd: "$40/hr", "$85-$110/hr", "$120/task"), nếu không có ghi "Không nêu rõ".
 """
 
 
@@ -173,10 +183,9 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
     Bộ lọc Lớp 1 (Code thuần, không tốn token AI):
     - Làm sạch URL & cập nhật cờ has_ref.
     - Chặn từ khóa lùa gà / giới hạn khu vực cấm.
-    - Lọc nhanh các job văn phòng nội bộ hoặc ngôn ngữ nước khác trên cổng ATS.
+    - Chặn sớm job bị Mercor/ATS khóa ngoài Việt Nam hoặc ngôn ngữ bản địa nước khác.
     Trả về: (passed: bool, reject_reason: str)
     """
-    # 1. Strip ref URL chính + URL trong nội dung text
     clean_main_url, main_ref = sanitize_url(job.url)
     job.url = clean_main_url
     cleaned_content, inline_ref = scrub_inline_urls_in_text(job.content)
@@ -186,13 +195,31 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
 
     combined_haystack = f"{job.title}\n{job.location}\n{job.content}"
 
-    # 2. Kiểm tra danh sách từ khóa cấm bắt buộc
+    # 1. Kiểm tra danh sách từ khóa cấm bắt buộc trên mọi nguồn
     for label, pattern in BLOCKED_PATTERNS:
         if pattern.search(combined_haystack):
             return False, f"Chứa từ khóa bị chặn: '{label}'"
 
-    # 3. Bộ lọc tiết kiệm token riêng cho luồng Public ATS
-    if job.source_type != "reddit":
+    if SECURITY_CLEARANCE_OR_GOV_RE.search(job.title):
+        return False, "Yêu cầu an ninh/quân sự/bảo hiểm nội địa nước ngoài"
+
+    # 2. Bộ lọc riêng cho Mercor Explore & Micro1 Marketplace
+    if job.source_type in ("mercor_explore", "micro1"):
+        loc_lower = job.location.lower()
+        if "ineligible for vietnam" in loc_lower or loc_lower.startswith("restricted"):
+            return False, f"Khóa quốc gia ngoài Việt Nam ({job.location})"
+
+        has_vn_title = bool(ATS_TITLE_VN_SIGNAL_RE.search(job.title))
+        if TITLE_FOREIGN_COUNTRY_TAG_RE.search(job.title) and not has_vn_title:
+            return False, f"Tiêu đề giới hạn quốc gia khác ({job.title})"
+
+        if ATS_OTHER_LANGUAGE_TITLE_RE.search(job.title) and not has_vn_title:
+            return False, "Tin tuyển ngôn ngữ bản địa quốc gia khác"
+
+        return True, "OK"
+
+    # 3. Bộ lọc tiết kiệm token riêng cho luồng Public ATS công ty
+    if job.source_type in ("greenhouse", "lever", "ashby"):
         if ATS_CORPORATE_ROLE_RE.search(job.title):
             return False, "Vị trí vận hành/văn phòng nội bộ trên ATS"
 
@@ -202,14 +229,10 @@ def apply_layer1_filter(job: JobItem) -> tuple[bool, str]:
             or re.search(r"\b(vietnam|vietnamese)\b", job.content, re.IGNORECASE)
         )
 
-        # Chặn job yêu cầu OnSite/Hybrid hoặc khóa cứng địa điểm tại US/UK/EU mà không có Global/VN
         if ATS_FOREIGN_SITE_ONLY_RE.search(job.location) and not has_vn_or_global:
             return False, f"Địa điểm ATS giới hạn ngoài VN ({job.location})"
 
-        # Chặn job tuyển ngôn ngữ bản địa nước khác (vd: Danish, Assamese...) nếu không nhắc tới Tiếng Việt/Multilingual
-        if ATS_OTHER_LANGUAGE_TITLE_RE.search(job.title) and not re.search(
-            r"\b(vietnam|vietnamese|multilingual)\b", job.title, re.IGNORECASE
-        ):
+        if ATS_OTHER_LANGUAGE_TITLE_RE.search(job.title) and not ATS_TITLE_VN_SIGNAL_RE.search(job.title):
             return False, "Tin tuyển ngôn ngữ bản địa quốc gia khác"
 
     return True, "OK"
@@ -270,7 +293,6 @@ class GeminiJobEvaluator:
                 return None
             except Exception as exc:
                 err_msg = str(exc)
-                # 404 (model ngừng mở cho key mới) hoặc 503 (quá tải cục bộ) -> tự đổi sang model dự phòng khả dụng
                 if any(code in err_msg for code in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "timed out", "Timeout")):
                     if "404" in err_msg or "NOT_FOUND" in err_msg:
                         self._unavailable_404.add(self.model_name)

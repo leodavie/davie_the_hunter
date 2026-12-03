@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock
 
-from src.fetchers import extract_external_urls, fetch_reddit_rss_feed
+from src.fetchers import (
+    fetch_mercor_explore,
+    fetch_micro1_portal,
+    fetch_reddit_rss_feed,
+)
 from src.filters import apply_layer1_filter, sanitize_url
 from src.models import AIJobEvaluation, JobItem
 from src.notifier import format_telegram_markdown
@@ -93,6 +96,78 @@ class TestAIJobRadarCore(unittest.TestCase):
         self.assertTrue(item.has_ref)
         self.assertEqual(item.url, "https://www.reddit.com/r/mercor_ai/comments/xyz999/hiring/")
         self.assertEqual(item.external_urls, ["https://work.mercor.com/jobs/job_123?source=reddit"])
+
+    def test_mercor_explore_fetcher_and_vnm_geo_filter(self) -> None:
+        mock_client = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "listings": [
+                {
+                    "listingId": "list_vn_1",
+                    "title": "Vietnamese Linguistic Expert",
+                    "description": "Evaluate Vietnamese AI prompts.",
+                    "rateMin": 40,
+                    "rateMax": 40,
+                    "payRateFrequency": "hourly",
+                    "commitment": "part-time",
+                    "listingType": "standard",
+                    "status": "active",
+                    "eligibleResidenceLocation": [],
+                    "ineligibleResidenceLocation": [],
+                    "postedAt": "2026-12-03T01:00:00",
+                },
+                {
+                    "listingId": "list_us_only",
+                    "title": "Clinicians Survey",
+                    "description": "US clinicians survey.",
+                    "rateMin": 90,
+                    "rateMax": 90,
+                    "payRateFrequency": "one-time",
+                    "commitment": "task-based",
+                    "listingType": "standard",
+                    "status": "active",
+                    "eligibleResidenceLocation": ["USA"],
+                    "ineligibleResidenceLocation": ["VNM"],
+                    "postedAt": "2026-12-03T02:00:00",
+                },
+            ]
+        }
+        mock_client.get.return_value = mock_resp
+        jobs = fetch_mercor_explore(mock_client)
+        self.assertEqual(len(jobs), 2)
+
+        by_id = {j.id: j for j in jobs}
+        passed_vn, _ = apply_layer1_filter(by_id["mercor_explore:list_vn_1"])
+        passed_us, _ = apply_layer1_filter(by_id["mercor_explore:list_us_only"])
+        self.assertTrue(passed_vn)
+        self.assertFalse(passed_us)
+
+    def test_micro1_portal_fetcher(self) -> None:
+        mock_client = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "status": True,
+            "total": 1,
+            "data": [
+                {
+                    "job_id": "abc-123",
+                    "job_name": "Multilingual Audio Rubric Trainer",
+                    "ideal_hourly_rate": {"min": 25, "max": 45},
+                    "role_type": "specialist",
+                    "domain_slug": "linguistics",
+                    "job_type": "REGULAR",
+                    "skills": ["Vietnamese", "RLHF", "Audio"],
+                    "apply_url": "https://jobs.micro1.ai/post/abc-123?utm_source=micro1&utm_medium=job_portal",
+                    "date_posted": "2026-12-03 03:00:00",
+                }
+            ],
+        }
+        mock_client.post.return_value = mock_resp
+        jobs = fetch_micro1_portal(mock_client, max_pages=1)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].id, "micro1:abc-123")
+        self.assertEqual(jobs[0].url, "https://jobs.micro1.ai/post/abc-123")
+        self.assertIn("$25-$45/hr", jobs[0].content)
 
     def test_seen_jobs_store_persistence(self) -> None:
         with TemporaryDirectory() as tmp:

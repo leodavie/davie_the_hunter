@@ -3,9 +3,10 @@
 Bot cá nhân nhẹ, ổn định, quét công việc mới mở mảng **AI Training / Generalist / RLHF / Paid Assessment** dành cho người làm remote từ **Việt Nam** và đẩy thông báo sạch về **Telegram**.
 
 ## ✨ Tính năng chính
-- **100% Nguồn công khai (Không đăng nhập tài khoản):**
+- **100% Nguồn công khai (Không đăng nhập tài khoản, không cần Playwright nặng):**
+  - **AI Marketplaces:** Quét trực tiếp API JSON công khai của **Mercor Explore** (`work.mercor.com/explore`) và **Micro1** (`micro1.ai/jobs` kèm kiểm tra danh sách quốc gia hợp lệ trong JSON-LD trang chi tiết).
   - **Reddit RSS:** `r/beermoneyglobal`, `r/mercor_ai`, `r/outlier_ai`, `r/Alignerr`, `r/DataAnnotationTech`.
-  - **Public ATS API:** Hỗ trợ sẵn **Greenhouse**, **Lever**, **Ashby** (dễ dàng bật/tắt hoặc thêm công ty mới trong `sources.json`).
+  - **Public ATS API:** Hỗ trợ sẵn **Greenhouse**, **Lever**, **Ashby** (`Scale AI`, `Invisible`, `Toloka`, `Snorkel AI`, `Surge AI`, `RWS TrainAI`...).
 - **Chống trùng & chống spam lần chạy đầu (`--seed`):** Lưu lịch sử vào `data/seen_jobs.json` (tự động giới hạn dung lượng để không làm nặng Git repo).
 - **Bộ lọc 2 lớp cực gắt:**
   - **Lớp 1 (Code thuần):** Chặn ngay bài chứa từ khóa lùa gà / giới hạn khu vực (`DM me`, `inbox me`, `WhatsApp`, `comment interested`, `US only`, `US residents only`, `W2 only`, `UK only`), lọc bỏ job văn phòng nội bộ trên ATS, và **tự động cắt sạch đuôi referral** (`?ref=`, `?referral=`, `via=`, `referralCode=`...) kèm gắn cờ cảnh báo `has_ref = True`.
@@ -43,8 +44,9 @@ cp .env.example .env
 ### 3. Các chế độ chạy
 
 ```bash
-# 1) Chạy thử (quét thật, lọc thật, in ra terminal, KHÔNG gửi Telegram, KHÔNG ghi seen_jobs.json)
+# 1) Chạy thử toàn bộ hoặc chỉ riêng nguồn mới (không gửi Telegram, không ghi seen_jobs.json)
 python main.py --dry-run
+python main.py --dry-run --only-sources mercor_explore,micro1 --max-ai-calls 10
 
 # 2) QUAN TRỌNG - Khởi tạo lần đầu tiên (lưu toàn bộ job cũ hiện có để tránh spam hàng trăm tin)
 python main.py --seed

@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 from dotenv import load_dotenv
+import httpx
 
-from src.fetchers import fetch_all_jobs, load_sources_config
+from src.fetchers import enrich_micro1_job_detail, fetch_all_jobs, load_sources_config
 from src.filters import GeminiJobEvaluator, apply_layer1_filter
+from src.models import JobItem
 from src.notifier import TelegramNotifier, format_console_preview
 from src.storage import SeenJobsStore
 
@@ -18,9 +22,14 @@ BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_SOURCES_PATH = BASE_DIR / "sources.json"
 DEFAULT_SEEN_PATH = BASE_DIR / "data" / "seen_jobs.json"
 
+PRIORITY_SIGNAL_RE = re.compile(
+    r"\b(vietnam|vietnamese|tiếng việt|multilingual|paid\s+(?:assessment|study|task|research)|"
+    r"one-time|per-task|rubric|audio|voice|generalist|python|coding|stem|math|physics)\b",
+    re.IGNORECASE,
+)
+
 
 def setup_logging() -> None:
-    # Đảm bảo console Windows in tiếng Việt / emoji UTF-8 không bị lỗi UnicodeEncodeError
     if hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8")
@@ -33,9 +42,38 @@ def setup_logging() -> None:
         format="%(asctime)s | %(levelname)-7s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    # Giảm log ồn của httpx
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("google_genai").setLevel(logging.WARNING)
+
+
+def prioritize_and_interleave(jobs: list[JobItem]) -> list[JobItem]:
+    """
+    Sắp xếp ưu tiên các job có tín hiệu Việt Nam / Paid Assessment / Rubric / Audio / STEM lên đầu
+    trong từng nguồn, sau đó đan xen (round-robin) giữa các nền tảng để không nguồn nào lấn át quota AI.
+    """
+    buckets: dict[str, list[JobItem]] = defaultdict(list)
+    for job in jobs:
+        buckets[job.platform].append(job)
+
+    for platform_jobs in buckets.values():
+        platform_jobs.sort(
+            key=lambda j: (
+                1 if re.search(r"\b(vietnam|vietnamese)\b", f"{j.title} {j.content[:300]}", re.I) else 0,
+                1 if PRIORITY_SIGNAL_RE.search(f"{j.title} {j.content[:200]}") else 0,
+                0 if "evergreen" in j.content[:250].lower() else 1,
+                j.published_at,
+            ),
+            reverse=True,
+        )
+
+    interleaved: list[JobItem] = []
+    platform_lists = list(buckets.values())
+    max_len = max((len(lst) for lst in platform_lists), default=0)
+    for idx in range(max_len):
+        for lst in platform_lists:
+            if idx < len(lst):
+                interleaved.append(lst[idx])
+    return interleaved
 
 
 def parse_args() -> argparse.Namespace:
@@ -51,6 +89,12 @@ def parse_args() -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Chạy thử toàn bộ luồng quét & lọc, in kết quả ra terminal, KHÔNG gửi Telegram và KHÔNG ghi seen_jobs.json.",
+    )
+    parser.add_argument(
+        "--only-sources",
+        type=str,
+        default="",
+        help="Chỉ quét các nguồn khớp tên (phân cách bằng dấu phẩy, ví dụ: --only-sources mercor,micro1).",
     )
     parser.add_argument(
         "--max-ai-calls",
@@ -77,14 +121,22 @@ def main() -> int:
     if not sources_path.exists() and (BASE_DIR / "config" / "sources.json").exists():
         sources_path = BASE_DIR / "config" / "sources.json"
 
+    only_sources = (
+        {tok.strip().lower() for tok in args.only_sources.split(",") if tok.strip()}
+        if args.only_sources
+        else None
+    )
+
     logger.info("Đang đọc cấu hình nguồn từ: %s", sources_path)
+    if only_sources:
+        logger.info("Chế độ lọc nguồn (--only-sources): %s", ", ".join(sorted(only_sources)))
     config = load_sources_config(sources_path)
 
     store = SeenJobsStore(DEFAULT_SEEN_PATH)
     logger.info("Số job đã ghi nhận trước đó trong seen_jobs.json: %d", len(store))
 
-    # Bước 1: Quét tất cả nguồn công khai
-    fetched_jobs = fetch_all_jobs(config)
+    # Bước 1: Quét nguồn công khai
+    fetched_jobs = fetch_all_jobs(config, only_sources=only_sources)
     logger.info("Tổng số tin thu thập được trong phiên này: %d", len(fetched_jobs))
 
     # Chế độ --seed: Đánh dấu toàn bộ job hiện có là đã xem rồi kết thúc ngay
@@ -108,7 +160,7 @@ def main() -> int:
         return 0
 
     # Bước 3: Lọc Lớp 1 (Code thuần - chặn từ khóa rác/khu vực cấm & strip sạch link ref)
-    layer1_passed = []
+    layer1_passed: list[JobItem] = []
     layer1_rejected = 0
     for job in unseen_jobs:
         passed, reason = apply_layer1_filter(job)
@@ -132,6 +184,8 @@ def main() -> int:
         logger.info("Không còn ứng viên nào sau Lớp 1. Kết thúc.")
         return 0
 
+    ordered_candidates = prioritize_and_interleave(layer1_passed)
+
     # Bước 4: Khởi tạo Gemini (Lớp 2) & Telegram Notifier
     evaluator: GeminiJobEvaluator | None = None
     try:
@@ -141,16 +195,14 @@ def main() -> int:
             logger.warning(
                 "[DRY-RUN] %s -> Sẽ in danh sách %d ứng viên vượt qua Lớp 1 ra màn hình.",
                 exc,
-                len(layer1_passed),
+                len(ordered_candidates),
             )
-            for idx, job in enumerate(layer1_passed[:10], start=1):
+            for idx, job in enumerate(ordered_candidates[:10], start=1):
                 ref_note = " [CÓ REF -> ĐÃ STRIP]" if job.has_ref else ""
                 print(
                     f"  {idx:02d}. [{job.platform}] {job.title} | Loc: {job.location}{ref_note}\n"
                     f"      URL sạch: {job.url}"
                 )
-            if len(layer1_passed) > 10:
-                print(f"  ... và {len(layer1_passed) - 10} job khác vượt qua Lớp 1.")
             return 0
         logger.error("Lỗi cấu hình AI: %s", exc)
         return 1
@@ -163,66 +215,77 @@ def main() -> int:
             logger.error("Lỗi cấu hình Telegram: %s", exc)
             return 1
 
-    # Bước 5: Chấm điểm Lớp 2 bằng Gemini 2.5 Flash & Gửi thông báo nếu score >= 7 và vn_eligible
-    candidates = layer1_passed[: args.max_ai_calls]
-    if len(layer1_passed) > args.max_ai_calls:
+    # Bước 5: Chấm điểm Lớp 2 bằng Gemini & Gửi thông báo nếu score >= 7 và vn_eligible
+    if len(ordered_candidates) > args.max_ai_calls:
         logger.info(
             "Giới hạn %d lượt gọi Gemini trong phiên này (còn %d job sẽ xử lý ở phiên kế tiếp). "
-            "Mẹo: Hãy chạy 'python main.py --seed' ở lần đầu tiên!",
+            "Mẹo: Hãy chạy 'python main.py --seed' khi mới thêm nguồn lớn!",
             args.max_ai_calls,
-            len(layer1_passed) - args.max_ai_calls,
+            len(ordered_candidates) - args.max_ai_calls,
         )
 
     sent_count = 0
     matched_count = 0
+    ai_calls_made = 0
 
-    for idx, job in enumerate(candidates, start=1):
-        if idx > 1:
-            time.sleep(1.0)  # Nhịp nghỉ nhẹ tránh burst RPM trên Gemini Free Tier
+    with httpx.Client(timeout=15.0, follow_redirects=True) as detail_client:
+        for job in ordered_candidates:
+            if ai_calls_made >= args.max_ai_calls:
+                break
 
-        eval_result = evaluator.evaluate(job)
-        if eval_result is None:
-            # Lỗi mạng/quota tạm thời -> KHÔNG đánh dấu seen để lần chạy sau quét lại
-            continue
+            # Với Micro1, đọc thêm JSON-LD trang chi tiết để kiểm tra danh sách quốc gia hợp lệ & mô tả đầy đủ
+            if job.source_type == "micro1":
+                vn_allowed, detail_note = enrich_micro1_job_detail(detail_client, job)
+                if not vn_allowed:
+                    logger.info("[Micro1 Detail - Loại] %s -> %s", job.title, detail_note)
+                    if not args.dry_run:
+                        store.mark_seen(job.id)
+                    continue
 
-        is_qualified = eval_result.score >= 7 and eval_result.vn_eligible
-        if is_qualified:
-            matched_count += 1
+            if ai_calls_made > 0:
+                time.sleep(0.8)
 
-        if args.dry_run:
-            print(format_console_preview(job, eval_result))
-            continue
+            eval_result = evaluator.evaluate(job)
+            ai_calls_made += 1
+            if eval_result is None:
+                continue
 
-        if is_qualified and notifier is not None:
-            ok = notifier.send_job_alert(job, eval_result)
-            if ok:
-                sent_count += 1
-                logger.info(
-                    "[Telegram] Đã báo kèo (%d/10): %s - %s",
-                    eval_result.score,
-                    job.platform,
-                    job.title,
-                )
-                store.mark_seen(job.id)
+            is_qualified = eval_result.score >= 7 and eval_result.vn_eligible
+            if is_qualified:
+                matched_count += 1
+
+            if args.dry_run:
+                print(format_console_preview(job, eval_result))
+                continue
+
+            if is_qualified and notifier is not None:
+                ok = notifier.send_job_alert(job, eval_result)
+                if ok:
+                    sent_count += 1
+                    logger.info(
+                        "[Telegram] Đã báo kèo (%d/10): %s - %s",
+                        eval_result.score,
+                        job.platform,
+                        job.title,
+                    )
+                    store.mark_seen(job.id)
+                else:
+                    logger.warning("[Telegram] Chưa đánh dấu seen cho '%s' để thử gửi lại sau.", job.id)
             else:
-                # Nếu gửi Telegram lỗi mạng tạm thời, giữ lại chưa mark seen để thử lại phiên sau
-                logger.warning("[Telegram] Chưa đánh dấu seen cho '%s' để thử gửi lại sau.", job.id)
-        else:
-            # Job không đủ điểm hoặc không hợp lệ cho VN -> đánh dấu seen để không chấm lại
-            store.mark_seen(job.id)
+                store.mark_seen(job.id)
 
     if not args.dry_run:
         store.save()
         logger.info(
             "Hoàn tất phiên quét: Đã chấm %d job | Đạt chuẩn: %d | Đã gửi Telegram: %d",
-            len(candidates),
+            ai_calls_made,
             matched_count,
             sent_count,
         )
     else:
         logger.info(
             "[DRY-RUN HOÀN TẤT] Đã chấm %d job | Đạt chuẩn (score >= 7 & vn_eligible): %d",
-            len(candidates),
+            ai_calls_made,
             matched_count,
         )
 
