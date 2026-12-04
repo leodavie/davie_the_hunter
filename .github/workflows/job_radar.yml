@@ -2,7 +2,7 @@ name: AI Job Radar
 
 on:
   schedule:
-    # Chạy tự động mỗi 30 phút 24/7 trên đám mây (kể cả khi tắt máy tính)
+    # Chạy tự động 24/7 mỗi 30 phút (vào phút :17 và :47 hàng giờ)
     - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
