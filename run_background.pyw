@@ -95,7 +95,7 @@ def main_background() -> int:
             run_git(git_exe, ["add", "data/seen_jobs.json", "data/radar_state.json"])
             commit_res = run_git(
                 git_exe,
-                ["commit", "-m", "chore(radar-pc): update radar state & seen_jobs [skip ci]"],
+                ["commit", "-m", "chore(radar-pc): update radar state and seen_jobs"],
             )
             if commit_res.returncode == 0:
                 run_git(git_exe, ["pull", "--rebase", "origin", "main"], timeout=35)

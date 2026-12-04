@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -368,6 +369,9 @@ def fetch_micro1_portal(
             payload = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("[Micro1] Lỗi khi quét trang %d: %s", page, exc)
+            if page == 1 and "403" in str(exc) and os.getenv("GITHUB_ACTIONS") == "true":
+                logger.info("[Micro1] Chuyển sang phương án dự phòng Playwright headless trên đám mây...")
+                return _fetch_micro1_playwright_fallback(display_name=display_name)
             break
 
         rows = payload.get("data", []) if isinstance(payload, dict) else []
@@ -421,6 +425,98 @@ def fetch_micro1_portal(
         if len(rows) < limit or (total and page * limit >= total):
             break
 
+    return results
+
+
+def _fetch_micro1_playwright_fallback(display_name: str = "Micro1 Jobs") -> list[JobItem]:
+    """
+    Phương án dự phòng chỉ chạy trên GitHub Actions khi API JSON trả 403 cho IP đám mây:
+    Mở trang công khai https://www.micro1.ai/experts/opportunities bằng Playwright headless
+    để đọc các thẻ a.jobs_item hiển thị sẵn (tuyệt đối không giải/vượt CAPTCHA nếu bị chặn).
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        logger.warning("[Micro1 Playwright] Chưa cài đặt playwright -> bỏ qua.")
+        return []
+
+    results: list[JobItem] = []
+    seen_ids: set[str] = set()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(user_agent=BROWSER_LIKE_UA)
+            page = context.new_page()
+            page.goto(
+                "https://www.micro1.ai/experts/opportunities",
+                wait_until="domcontentloaded",
+                timeout=25_000,
+            )
+
+            title_lower = page.title().lower()
+            if "just a moment" in title_lower or "attention required" in title_lower:
+                logger.warning(
+                    "[Micro1 Playwright] Trang bật cổng chặn tự động trên IP đám mây -> dừng và bỏ qua an toàn."
+                )
+                browser.close()
+                return []
+
+            try:
+                page.wait_for_selector("a.jobs_item, a[href*='jobs.micro1.ai/post/']", timeout=12_000)
+                for _ in range(2):
+                    page.mouse.wheel(0, 2500)
+                    page.wait_for_timeout(1200)
+            except Exception:
+                logger.warning("[Micro1 Playwright] Không thấy danh sách thẻ job công khai -> bỏ qua.")
+                browser.close()
+                return []
+
+            cards = page.locator("a.jobs_item, a[href*='jobs.micro1.ai/post/']").all()
+            for card in cards:
+                href = (card.get_attribute("href") or "").strip()
+                if "jobs.micro1.ai/post/" not in href:
+                    continue
+                clean_url, has_ref = sanitize_url(href)
+                job_uuid = clean_url.rstrip("/").split("/")[-1]
+                if not job_uuid or job_uuid in seen_ids:
+                    continue
+                seen_ids.add(job_uuid)
+
+                name_loc = card.locator("h2.jobs_name, h2, h3").first
+                title = (name_loc.inner_text(timeout=1000) if name_loc.count() else "").strip()
+                if not title:
+                    continue
+
+                sal_loc = card.locator(".job_salary-bold, .jobs_salary").first
+                rate_str = (
+                    sal_loc.inner_text(timeout=500) if sal_loc.count() else ""
+                ).strip() or "Không nêu rõ"
+                skills_els = card.locator(".jobs_skill-cap").all()
+                skills = [el.inner_text(timeout=300).strip() for el in skills_els[:8] if el.count()]
+
+                content = f"Mức trả thù lao: {rate_str}"
+                if skills:
+                    content += f"\nKỹ năng yêu cầu: {', '.join(skills)}"
+
+                results.append(
+                    JobItem(
+                        id=f"micro1:{job_uuid}",
+                        source_type="micro1",
+                        platform=display_name,
+                        title=title,
+                        url=clean_url,
+                        raw_url=href,
+                        content=content,
+                        location="Remote",
+                        has_ref=has_ref,
+                    )
+                )
+            browser.close()
+    except Exception as exc:
+        logger.warning("[Micro1 Playwright] Không thể đọc trang trên đám mây: %s", exc)
+        return []
+
+    logger.info("[Micro1 Playwright] Đọc được %d job mới nhất từ trang công khai.", len(results))
     return results
 
 
