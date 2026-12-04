@@ -52,6 +52,14 @@ def main_background() -> int:
     os.chdir(BASE_DIR)
     rotate_log_if_needed()
 
+    # Chống chạy chồng 2 tiến trình cùng lúc (ví dụ vừa mở máy trùng giờ lịch 30 phút)
+    lock_path = LOG_DIR / "radar.lock"
+    if lock_path.exists():
+        age_sec = datetime.now().timestamp() - lock_path.stat().st_mtime
+        if age_sec < 480:  # < 8 phút
+            return 0
+    lock_path.write_text(str(os.getpid()), encoding="utf-8")
+
     log_stream = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
     # Khi chạy bằng pythonw.exe, sys.stdout/stderr là None -> trỏ thẳng vào file log
     sys.stdout = log_stream
@@ -61,7 +69,7 @@ def main_background() -> int:
 
     git_exe = resolve_git_exe()
 
-    # 1. Kéo bản seen_jobs.json mới nhất từ GitHub (nếu có) để tránh báo trùng
+    # 1. Kéo bản seen_jobs.json & radar_state.json mới nhất từ GitHub (nếu có)
     try:
         pull_res = run_git(git_exe, ["pull", "--rebase", "--autostash", "origin", "main"], timeout=35)
         if pull_res.returncode != 0:
@@ -80,24 +88,29 @@ def main_background() -> int:
         logging.exception("[Fatal] Lỗi không mong muốn trong phiên quét ngầm: %s", exc)
         exit_code = 1
 
-    # 3. Tự động commit & push seen_jobs.json lên GitHub nếu có thay đổi
+    # 3. Tự động commit & push seen_jobs.json và radar_state.json lên GitHub nếu có thay đổi
     try:
-        diff_res = run_git(git_exe, ["diff", "--quiet", "data/seen_jobs.json"])
+        diff_res = run_git(git_exe, ["diff", "--quiet", "data/"])
         if diff_res.returncode != 0:
-            run_git(git_exe, ["add", "data/seen_jobs.json"])
+            run_git(git_exe, ["add", "data/seen_jobs.json", "data/radar_state.json"])
             commit_res = run_git(
                 git_exe,
-                ["commit", "-m", "chore(radar-pc): update seen_jobs.json [skip ci]"],
+                ["commit", "-m", "chore(radar-pc): update radar state & seen_jobs [skip ci]"],
             )
             if commit_res.returncode == 0:
                 run_git(git_exe, ["pull", "--rebase", "origin", "main"], timeout=35)
                 push_res = run_git(git_exe, ["push", "origin", "main"], timeout=45)
                 if push_res.returncode == 0:
-                    logging.info("[Git Sync] Đã đẩy data/seen_jobs.json mới nhất lên GitHub.")
+                    logging.info("[Git Sync] Đã đẩy data/ mới nhất lên GitHub.")
                 else:
                     logging.warning("[Git Push] Chưa đẩy được lên GitHub: %s", push_res.stderr.strip())
     except Exception as exc:
-        logging.warning("[Git Sync] Lỗi nhẹ khi đồng bộ seen_jobs.json: %s", exc)
+        logging.warning("[Git Sync] Lỗi nhẹ khi đồng bộ data/: %s", exc)
+    finally:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     log_stream.flush()
     log_stream.close()

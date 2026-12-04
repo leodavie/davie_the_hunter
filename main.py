@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 import re
@@ -16,11 +17,13 @@ from src.fetchers import enrich_micro1_job_detail, fetch_all_jobs, load_sources_
 from src.filters import CREATIVE_OR_GENERALIST_TITLE_RE, GeminiJobEvaluator, apply_layer1_filter
 from src.models import JobItem
 from src.notifier import TelegramNotifier, format_console_preview
-from src.storage import SeenJobsStore
+from src.storage import RadarStateStore, SeenJobsStore
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_SOURCES_PATH = BASE_DIR / "sources.json"
 DEFAULT_SEEN_PATH = BASE_DIR / "data" / "seen_jobs.json"
+DEFAULT_STATE_PATH = BASE_DIR / "data" / "radar_state.json"
+VN_TZ = timezone(timedelta(hours=7))
 
 CREATIVE_SPECIALTY_RE = re.compile(
     r"\b(graphic|ux|ui|visual|video|film|cinema|cinematography|animation|animator|motion|vfx|3d|"
@@ -51,8 +54,8 @@ def setup_logging() -> None:
 
 def prioritize_and_interleave(jobs: list[JobItem]) -> list[JobItem]:
     """
-    Sắp xếp ưu tiên các job có tín hiệu Việt Nam / Paid Assessment / Rubric / Audio / STEM lên đầu
-    trong từng nguồn, sau đó đan xen (round-robin) giữa các nền tảng để không nguồn nào lấn át quota AI.
+    Sắp xếp ưu tiên các job có tín hiệu Tiếng Việt / Thiết kế-Video-Audio-Mỹ thuật / Generalist lên đầu,
+    sau đó đan xen (round-robin) giữa các nền tảng.
     """
     buckets: dict[str, list[JobItem]] = defaultdict(list)
     for job in jobs:
@@ -81,7 +84,7 @@ def prioritize_and_interleave(jobs: list[JobItem]) -> list[JobItem]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="AI Job Radar - Quét kèo AI Training / Generalist / Paid Assessment cho người làm remote từ VN."
+        description="AI Job Radar - Quét kèo AI Training / Creative / Generalist cho người làm remote từ VN."
     )
     parser.add_argument(
         "--seed",
@@ -114,6 +117,48 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _finalize_daily_state_and_morning_checkin(
+    state_store: RadarStateStore,
+    notifier: TelegramNotifier | None,
+    total_fetched: int,
+    new_jobs_checked: int,
+    sent_count: int,
+    logger: logging.Logger,
+) -> None:
+    """Cập nhật thống kê ngày và bắn tin điểm danh buổi sáng (1 lần/ngày từ 07:00 sáng giờ VN)."""
+    now_vn = datetime.now(VN_TZ)
+    today_key = now_vn.strftime("%Y-%m-%d")
+    date_display = now_vn.strftime("%d/%m/%Y")
+
+    state_store.record_run(
+        new_jobs_checked=new_jobs_checked,
+        alerts_sent=sent_count,
+        now_vn_iso=now_vn.isoformat(),
+    )
+
+    if state_store.should_send_morning_checkin(today_key, now_vn.hour):
+        try:
+            active_notifier = notifier or TelegramNotifier()
+            runs_count = int(state_store.data.get("runs_since_last_report", 1))
+            checked_total = int(state_store.data.get("new_jobs_checked_since_last_report", 0))
+            alerts_total = int(state_store.data.get("alerts_sent_since_last_report", 0))
+
+            ok = active_notifier.send_morning_checkin(
+                date_display=date_display,
+                total_active_listings=total_fetched,
+                runs_count=runs_count,
+                new_jobs_checked=checked_total,
+                alerts_sent=alerts_total,
+            )
+            if ok:
+                state_store.mark_morning_checkin_sent(today_key)
+                logger.info("[Điểm danh sáng] Đã gửi báo cáo điểm danh ngày %s về Telegram.", date_display)
+        except Exception as exc:
+            logger.warning("[Điểm danh sáng] Chưa gửi được tin điểm danh: %s", exc)
+
+    state_store.save()
+
+
 def main() -> int:
     load_dotenv(BASE_DIR / ".env")
     setup_logging()
@@ -136,6 +181,7 @@ def main() -> int:
     config = load_sources_config(sources_path)
 
     store = SeenJobsStore(DEFAULT_SEEN_PATH)
+    state_store = RadarStateStore(DEFAULT_STATE_PATH)
     logger.info("Số job đã ghi nhận trước đó trong seen_jobs.json: %d", len(store))
 
     # Bước 1: Quét nguồn công khai
@@ -159,10 +205,19 @@ def main() -> int:
     logger.info("Số job mới chưa từng quét: %d", len(unseen_jobs))
 
     if not unseen_jobs:
+        if not args.dry_run and only_sources is None:
+            _finalize_daily_state_and_morning_checkin(
+                state_store=state_store,
+                notifier=None,
+                total_fetched=len(fetched_jobs),
+                new_jobs_checked=0,
+                sent_count=0,
+                logger=logger,
+            )
         logger.info("Không có job mới nào. Kết thúc phiên quét.")
         return 0
 
-    # Bước 3: Lọc Lớp 1 (Code thuần - chặn từ khóa rác/khu vực cấm & strip sạch link ref)
+    # Bước 3: Lọc Lớp 1 (Code thuần - chặn từ khóa rác/lập trình/khu vực cấm & strip sạch link ref)
     layer1_passed: list[JobItem] = []
     layer1_rejected = 0
     for job in unseen_jobs:
@@ -184,6 +239,15 @@ def main() -> int:
     if not layer1_passed:
         if not args.dry_run:
             store.save()
+            if only_sources is None:
+                _finalize_daily_state_and_morning_checkin(
+                    state_store=state_store,
+                    notifier=None,
+                    total_fetched=len(fetched_jobs),
+                    new_jobs_checked=len(unseen_jobs),
+                    sent_count=0,
+                    logger=logger,
+                )
         logger.info("Không còn ứng viên nào sau Lớp 1. Kết thúc.")
         return 0
 
@@ -221,8 +285,7 @@ def main() -> int:
     # Bước 5: Chấm điểm Lớp 2 bằng Gemini & Gửi thông báo nếu score >= 7 và vn_eligible
     if len(ordered_candidates) > args.max_ai_calls:
         logger.info(
-            "Giới hạn %d lượt gọi Gemini trong phiên này (còn %d job sẽ xử lý ở phiên kế tiếp). "
-            "Mẹo: Hãy chạy 'python main.py --seed' khi mới thêm nguồn lớn!",
+            "Giới hạn %d lượt gọi Gemini trong phiên này (còn %d job sẽ xử lý ở phiên kế tiếp).",
             args.max_ai_calls,
             len(ordered_candidates) - args.max_ai_calls,
         )
@@ -236,7 +299,6 @@ def main() -> int:
             if ai_calls_made >= args.max_ai_calls:
                 break
 
-            # Với Micro1, đọc thêm JSON-LD trang chi tiết để kiểm tra danh sách quốc gia hợp lệ & mô tả đầy đủ
             if job.source_type == "micro1":
                 vn_allowed, detail_note = enrich_micro1_job_detail(detail_client, job)
                 if not vn_allowed:
@@ -279,6 +341,15 @@ def main() -> int:
 
     if not args.dry_run:
         store.save()
+        if only_sources is None:
+            _finalize_daily_state_and_morning_checkin(
+                state_store=state_store,
+                notifier=notifier,
+                total_fetched=len(fetched_jobs),
+                new_jobs_checked=len(unseen_jobs),
+                sent_count=sent_count,
+                logger=logger,
+            )
         logger.info(
             "Hoàn tất phiên quét: Đã chấm %d job | Đạt chuẩn: %d | Đã gửi Telegram: %d",
             ai_calls_made,

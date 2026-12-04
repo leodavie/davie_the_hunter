@@ -81,3 +81,65 @@ class SeenJobsStore:
         os.replace(tmp_path, self.file_path)
         self._dirty = False
         logger.info("Đã lưu %d bản ghi vào %s", len(self._seen), self.file_path)
+
+
+class RadarStateStore:
+    """Lưu thống kê hoạt động trong ngày để gửi tin nhắn điểm danh mỗi sáng (data/radar_state.json)."""
+
+    def __init__(self, file_path: Path) -> None:
+        self.file_path = file_path
+        self.data: dict[str, int | str] = {
+            "last_morning_report_date": "",
+            "runs_since_last_report": 0,
+            "new_jobs_checked_since_last_report": 0,
+            "alerts_sent_since_last_report": 0,
+            "last_alert_at": "",
+        }
+        self._dirty = False
+        self.load()
+
+    def load(self) -> None:
+        if not self.file_path.exists():
+            return
+        try:
+            raw = self.file_path.read_text(encoding="utf-8").strip()
+            if raw:
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    self.data.update(loaded)
+        except Exception as exc:
+            logger.warning("Không đọc được %s (%s), dùng mặc định.", self.file_path, exc)
+
+    def record_run(self, new_jobs_checked: int, alerts_sent: int, now_vn_iso: str) -> None:
+        self.data["runs_since_last_report"] = int(self.data.get("runs_since_last_report", 0)) + 1
+        self.data["new_jobs_checked_since_last_report"] = (
+            int(self.data.get("new_jobs_checked_since_last_report", 0)) + new_jobs_checked
+        )
+        self.data["alerts_sent_since_last_report"] = (
+            int(self.data.get("alerts_sent_since_last_report", 0)) + alerts_sent
+        )
+        if alerts_sent > 0:
+            self.data["last_alert_at"] = now_vn_iso
+        self._dirty = True
+
+    def should_send_morning_checkin(self, today_vn_str: str, hour_vn: int) -> bool:
+        # Gửi 1 lần duy nhất mỗi ngày tại phiên quét đầu tiên từ 07:00 sáng giờ VN trở đi
+        if hour_vn < 7:
+            return False
+        return str(self.data.get("last_morning_report_date", "")) != today_vn_str
+
+    def mark_morning_checkin_sent(self, today_vn_str: str) -> None:
+        self.data["last_morning_report_date"] = today_vn_str
+        self.data["runs_since_last_report"] = 0
+        self.data["new_jobs_checked_since_last_report"] = 0
+        self.data["alerts_sent_since_last_report"] = 0
+        self._dirty = True
+
+    def save(self) -> None:
+        if not self._dirty and self.file_path.exists():
+            return
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.file_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_path, self.file_path)
+        self._dirty = False

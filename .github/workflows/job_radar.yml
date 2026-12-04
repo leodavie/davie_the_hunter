@@ -53,13 +53,13 @@ jobs:
 
       - name: Commit & Push updated seen_jobs.json
         run: |
-          if git diff --quiet data/seen_jobs.json; then
-            echo "Không có thay đổi trong data/seen_jobs.json."
+          git add data/seen_jobs.json data/radar_state.json
+          if git diff --cached --quiet; then
+            echo "Không có thay đổi trong data/."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/seen_jobs.json
-          git commit -m "chore(radar): update seen_jobs.json [skip ci]"
+          git commit -m "chore(radar): update radar state & seen_jobs [skip ci]"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"

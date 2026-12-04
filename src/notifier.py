@@ -129,3 +129,54 @@ class TelegramNotifier:
                 logger.error("[Telegram] Lỗi mạng khi gửi thông báo (sau 3 lần thử): %s", exc)
                 return False
         return False
+
+    def send_morning_checkin(
+        self,
+        date_display: str,
+        total_active_listings: int,
+        runs_count: int,
+        new_jobs_checked: int,
+        alerts_sent: int,
+    ) -> bool:
+        """Gửi tin nhắn điểm danh mỗi sáng để báo cáo trạng thái hoạt động sau 1 ngày."""
+        if alerts_sent == 0:
+            status_summary = (
+                f"Trong 1 ngày qua đã quét {runs_count} phiên ({new_jobs_checked} tin mới mở), "
+                f"nhưng CHƯA CÓ kèo Thiết kế / Video / Audio / Mỹ thuật / Generalist nào đủ chuẩn nên bot chưa báo tin."
+            )
+        else:
+            status_summary = (
+                f"Trong 1 ngày qua đã quét {runs_count} phiên ({new_jobs_checked} tin mới mở) "
+                f"và đã gửi {alerts_sent} kèo phù hợp về cho bạn."
+            )
+
+        lines = [
+            f"☀️ *ĐIỂM DANH BUỔI SÁNG \\({escape_md_v2(date_display)}\\)*",
+            "✅ *Trạng thái:* Bot vẫn đang trực khỏe mạnh",
+            f"📡 *Tổng nguồn đang canh:* {escape_md_v2(str(total_active_listings))} tin \\(Mercor, Micro1 & 6 cổng ATS\\)",
+            f"📊 *Báo cáo 24h qua:* {escape_md_v2(status_summary)}",
+            "⏱ _Hệ thống tiếp tục tự động quét ngầm mỗi 30 phút\\._",
+        ]
+        api_url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.chat_id,
+            "text": "\n".join(lines),
+            "parse_mode": "MarkdownV2",
+            "disable_web_page_preview": True,
+        }
+        for attempt in range(1, 4):
+            try:
+                with httpx.Client(timeout=20.0) as client:
+                    resp = client.post(api_url, json=payload)
+                    if resp.status_code == 200:
+                        return True
+                    logger.error("[Telegram Checkin] HTTP %d: %s", resp.status_code, resp.text)
+                    return False
+            except (httpx.HTTPError, OSError) as exc:
+                if attempt < 3:
+                    import time
+                    time.sleep(2.0 * attempt)
+                    continue
+                logger.error("[Telegram Checkin] Lỗi mạng: %s", exc)
+                return False
+        return False
