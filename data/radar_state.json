@@ -1,7 +1,7 @@
 {
   "last_morning_report_date": "2026-12-24",
-  "runs_since_last_report": 18,
-  "new_jobs_checked_since_last_report": 0,
+  "runs_since_last_report": 19,
+  "new_jobs_checked_since_last_report": 1,
   "alerts_sent_since_last_report": 0,
   "last_alert_at": "2026-12-22T03:01:39.842475+07:00"
 }
